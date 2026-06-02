@@ -1,5 +1,6 @@
 import os
 import time
+from collections import defaultdict
 import pandas as pd
 import gradio as gr
 import config as cfg
@@ -310,6 +311,9 @@ class RagPipeline:
 
 pipeline = RagPipeline()
 
+_user_msg_counts = defaultdict(int)
+_total_msg_count = 0
+
 
 def build_index_fn(progress=gr.Progress()):
     if pipeline.index_built:
@@ -325,16 +329,38 @@ def build_index_fn(progress=gr.Progress()):
 _stream_state = {}
 
 
-def retrieve_fn(question, alpha, top_k, use_llm, use_reformulation):
+_limit_msg_user = (
+    "You have reached your limit of {max} questions per user. "
+    "Please restart the application to reset your limit."
+)
+_limit_msg_app = (
+    "The application has reached its total limit of {max} questions. "
+    "Please restart the application to use it again."
+)
+
+
+def retrieve_fn(request: gr.Request, question, alpha, top_k, use_llm, use_reformulation):
+    global _total_msg_count
     if not question.strip():
         return "Please enter a question.", pd.DataFrame()
     if not pipeline.index_built:
         return "Index not built yet. Click 'Build Index' first.", pd.DataFrame()
 
+    client_ip = request.client.host
+
+    if _user_msg_counts[client_ip] >= cfg.MAX_MESSAGES_PER_USER:
+        return _limit_msg_user.format(max=cfg.MAX_MESSAGES_PER_USER), pd.DataFrame()
+
+    if _total_msg_count >= cfg.MAX_TOTAL_MESSAGES:
+        return _limit_msg_app.format(max=cfg.MAX_TOTAL_MESSAGES), pd.DataFrame()
+
     cache_key = (question, alpha, top_k, use_llm, use_reformulation)
     cached = pipeline.answer_cache.get(cache_key)
     if cached:
         return cached["answer"], cached["sources"]
+
+    _user_msg_counts[client_ip] += 1
+    _total_msg_count += 1
 
     search_query = question
     if use_reformulation and pipeline.rewriter:
